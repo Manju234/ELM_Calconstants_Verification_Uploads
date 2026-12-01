@@ -1,0 +1,1149 @@
+'Imports System.Data
+'Imports System.Data.SqlClient
+'Imports System.Configuration
+'Imports System.IO
+'Imports System.Collections.Generic
+'Imports NPOI.SS.UserModel
+'Imports NPOI.XSSF.UserModel
+'Imports System.Security.Cryptography
+'Imports System.Globalization
+'Imports System.Text
+'Imports System.Diagnostics
+
+
+'Public Class FrmProductionAutoEntry
+
+'    Private ExcelGroups As New List(Of DataTable)
+'    Private Const ExcelFilePath As String = "D:\EPS_Data\Sample_EPS_Verification Data.xlsx"
+
+'    Private IsAddingMeter As Boolean = False
+'    ' Auto-add triggers only after a complete identifier and a quiet typing period.
+'    ' Adjust these values to match the actual fixed-length identifiers in your system.
+'    Private Const DispatchDigits As Integer = 7
+'    Private Const DirectMeterDigits As Integer = 8
+'    Private Const AutoAddIdleMilliseconds As Integer = 1400
+'    Private WithEvents dispatchAutoAddTimer As New System.Windows.Forms.Timer()
+'    Private WithEvents directAutoAddTimer As New System.Windows.Forms.Timer()
+'    Private autoAddTimersReady As Boolean = False
+'    ' Separate direct-meter-entry controls; dispatch entry is unchanged.
+'    Private WithEvents btnAddDirectSlNo As New Button()
+'    Private WithEvents txtDirectSlNo As New TextBox()
+'    Private lblDirectSlNo As New Label()
+'    Private ReadOnly SampleRandom As New Random()
+'    Private ReadOnly SelectedSampleGroups As New Dictionary(Of String, Integer)()
+
+'    Private Sub FrmProductionAutoEntry_Load(sender As Object, e As EventArgs) Handles MyBase.Load
+
+'        Me.Text = "Production Auto Entry"
+'        Me.AcceptButton = btnAdd
+
+'        rbScan.Checked = True
+
+'        dgvMeters.Columns.Clear()
+'        dgvMeters.AllowUserToAddRows = False
+'        dgvMeters.AllowUserToDeleteRows = False
+'        dgvMeters.ReadOnly = True
+'        dgvMeters.RowHeadersVisible = False
+'        dgvMeters.SelectionMode = DataGridViewSelectionMode.FullRowSelect
+'        dgvMeters.MultiSelect = True
+'        dgvMeters.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill
+
+'        dgvMeters.Columns.Add("DespSlNo", "Dispatch Serial No")
+'        dgvMeters.Columns.Add("SlNo", "Meter Serial No")
+'        dgvMeters.Columns.Add("CompanyID", "Company ID")
+'        dgvMeters.Columns.Add("Status", "Database Status")
+
+'        lblTotal.Text = "Total Meters: 0"
+'        lblStatus.Text = "Ready"
+
+'        btnProcess.Enabled = False
+
+'        SetupDirectSlNoInput()
+'        dispatchAutoAddTimer.Interval = AutoAddIdleMilliseconds
+'        directAutoAddTimer.Interval = AutoAddIdleMilliseconds
+'        autoAddTimersReady = True
+
+'        ' Load Excel only once
+'        btnBrowseExcel_Click(btnBrowseExcel, EventArgs.Empty)
+
+'        txtDespSlno.Focus()
+
+'    End Sub
+
+'    ' Add the direct entry alongside, not instead of, the dispatch entry.
+'    Private Sub SetupDirectSlNoInput()
+'        lblDirectSlNo.AutoSize = True
+'        lblDirectSlNo.Text = "Meter Serial No (direct TEST)"
+'        lblDirectSlNo.Left = txtDespSlno.Right + 18
+'        lblDirectSlNo.Top = txtDespSlno.Top - 24
+
+'        txtDirectSlNo.Name = "txtDirectSlNo"
+'        txtDirectSlNo.Left = lblDirectSlNo.Left
+'        txtDirectSlNo.Top = txtDespSlno.Top
+'        txtDirectSlNo.Width = 112
+
+'        btnAddDirectSlNo.Name = "btnAddDirectSlNo"
+'        btnAddDirectSlNo.Text = "Add SlNo"
+'        btnAddDirectSlNo.Left = txtDirectSlNo.Right + 6
+'        btnAddDirectSlNo.Top = txtDespSlno.Top - 2
+'        btnAddDirectSlNo.Width = 80
+'        btnAddDirectSlNo.Height = Math.Max(25, txtDirectSlNo.Height + 4)
+
+'        Me.Controls.Add(lblDirectSlNo)
+'        Me.Controls.Add(txtDirectSlNo)
+'        Me.Controls.Add(btnAddDirectSlNo)
+'        lblDirectSlNo.BringToFront()
+'        txtDirectSlNo.BringToFront()
+'        btnAddDirectSlNo.BringToFront()
+'    End Sub
+
+'    ' Both auto-add timers reuse the original click procedures, keeping their
+'    ' duplicate checks and dispatch lookup behavior unchanged.
+'    Private Function IsCompleteNumericEntry(ByVal raw As String,
+'                                             ByVal expectedDigits As Integer) As Boolean
+'        Dim value As String = raw.Trim()
+'        If value.Length <> expectedDigits Then Return False
+'        For Each c As Char In value
+'            If c < "0"c OrElse c > "9"c Then Return False
+'        Next
+'        Return True
+'    End Function
+
+'    Private Sub txtDespSlno_TextChanged(sender As Object, e As EventArgs) Handles txtDespSlno.TextChanged
+'        dispatchAutoAddTimer.Stop()
+'        If Not autoAddTimersReady OrElse IsAddingMeter Then Return
+'        If IsCompleteNumericEntry(txtDespSlno.Text, DispatchDigits) Then
+'            dispatchAutoAddTimer.Start()
+'        End If
+'    End Sub
+
+'    Private Sub txtDirectSlNo_TextChanged(sender As Object, e As EventArgs) Handles txtDirectSlNo.TextChanged
+'        directAutoAddTimer.Stop()
+'        If Not autoAddTimersReady Then Return
+'        If IsCompleteNumericEntry(txtDirectSlNo.Text, DirectMeterDigits) Then
+'            directAutoAddTimer.Start()
+'        End If
+'    End Sub
+
+'    Private Sub dispatchAutoAddTimer_Tick(sender As Object, e As EventArgs) Handles dispatchAutoAddTimer.Tick
+'        dispatchAutoAddTimer.Stop()
+'        If IsAddingMeter OrElse Not btnAdd.Enabled Then Return
+'        If Not IsCompleteNumericEntry(txtDespSlno.Text, DispatchDigits) Then Return
+'        btnAdd.PerformClick()
+'    End Sub
+
+'    Private Sub directAutoAddTimer_Tick(sender As Object, e As EventArgs) Handles directAutoAddTimer.Tick
+'        directAutoAddTimer.Stop()
+'        If Not btnAddDirectSlNo.Enabled Then Return
+'        If Not IsCompleteNumericEntry(txtDirectSlNo.Text, DirectMeterDigits) Then Return
+'        btnAddDirectSlNo.PerformClick()
+'    End Sub
+
+'    Private Sub txtDirectSlNo_KeyDown(sender As Object, e As KeyEventArgs) Handles txtDirectSlNo.KeyDown
+'        If e.KeyCode = Keys.Enter Then
+'            directAutoAddTimer.Stop()
+'            e.SuppressKeyPress = True
+'            e.Handled = True
+'            btnAddDirectSlNo.PerformClick()
+'        End If
+'    End Sub
+
+'    ' Direct SlNo does NOT query EPS_CalConstants.
+'    ' CompanyID is fixed at 7 for this separate test entry path.
+'    Private Sub btnAddDirectSlNo_Click(sender As Object, e As EventArgs) Handles btnAddDirectSlNo.Click
+'        Dim directSlNo As Integer
+'        If Not Integer.TryParse(txtDirectSlNo.Text.Trim(), directSlNo) OrElse directSlNo <= 0 Then
+'            MessageBox.Show("Enter a valid meter serial number.", "Direct SlNo")
+'            txtDirectSlNo.Focus()
+'            Exit Sub
+'        End If
+
+'        ' A batch must never contain the same meter twice, regardless of entry mode.
+'        For Each meterRow As DataGridViewRow In dgvMeters.Rows
+'            If meterRow.IsNewRow Then Continue For
+'            Dim existingSlNo As Integer
+'            Dim existingCompanyID As Integer
+'            If Integer.TryParse(Convert.ToString(meterRow.Cells("SlNo").Value), existingSlNo) AndAlso
+'               Integer.TryParse(Convert.ToString(meterRow.Cells("CompanyID").Value), existingCompanyID) Then
+'                If existingSlNo = directSlNo AndAlso existingCompanyID = 7 Then
+'                    MessageBox.Show("This meter is already present in the current batch.", "Duplicate meter")
+'                    txtDirectSlNo.Focus()
+'                    Exit Sub
+'                End If
+'            End If
+'        Next
+
+'        Dim key As String = "SL:" & directSlNo.ToString(CultureInfo.InvariantCulture)
+'        dgvMeters.Rows.Add(key, directSlNo, 7, "No Verification Data (TEST - check on Process All)")
+'        lblTotal.Text = "Total Meters: " & dgvMeters.Rows.Count.ToString()
+'        lblStatus.Text = "Direct serial added to TEST batch: " & directSlNo.ToString()
+'        txtDirectSlNo.Clear()
+'        txtDirectSlNo.Focus()
+'    End Sub
+
+'    Private ReadOnly HistoryFilePath As String = "D:\EPS_Data\SelectionHistory.txt"
+'    Private ReadOnly FixedExcelPath As String = "D:\EPS_Data\Sample_EPS_Verification Data.xlsx"
+
+'    Private Function GetExcelFingerprint() As String
+
+'        Using sha As SHA256 = SHA256.Create()
+'            Using fs As New FileStream(FixedExcelPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)
+'                Return BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "")
+'            End Using
+'        End Using
+
+'    End Function
+
+'    Private Sub LoadUsedGroups(ByVal ExcelFingerprint As String, ByRef CurrentCycle As Integer, ByRef UsedGroups As HashSet(Of Integer))
+
+'        CurrentCycle = 1
+'        UsedGroups = New HashSet(Of Integer)()
+
+'        If Not File.Exists(HistoryFilePath) Then Exit Sub
+
+'        For Each Line As String In File.ReadAllLines(HistoryFilePath)
+
+'            Dim Parts() As String = Line.Split("|"c)
+
+'            If Parts.Length < 8 Then Continue For
+'            If Parts(1) <> ExcelFingerprint Then Continue For
+
+'            Dim SavedCycle As Integer
+'            Dim SavedGroup As Integer
+
+'            If Not Integer.TryParse(Parts(2), SavedCycle) Then Continue For
+'            If Not Integer.TryParse(Parts(3), SavedGroup) Then Continue For
+'            If SavedGroup < 0 OrElse SavedGroup >= ExcelGroups.Count Then Continue For
+
+'            If SavedCycle > CurrentCycle Then
+'                CurrentCycle = SavedCycle
+'                UsedGroups.Clear()
+'            End If
+
+'            If SavedCycle = CurrentCycle Then UsedGroups.Add(SavedGroup)
+
+'        Next
+
+'    End Sub
+
+'    Private Sub SaveSelectionHistory(ByVal ExcelFingerprint As String, ByVal CycleNo As Integer, ByVal GroupIndex As Integer, ByVal DespNo As String, ByVal MeterSlNo As String, ByVal CompanyID As String)
+
+'        Dim SourceSlNo As String = Convert.ToString(ExcelGroups(GroupIndex).Rows(0)("SlNo"))
+'        Dim LogDate As String = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)
+
+'        Dim LogLine As String = String.Join("|", New String() {LogDate, ExcelFingerprint, CycleNo.ToString(), GroupIndex.ToString(), DespNo, MeterSlNo, CompanyID, SourceSlNo})
+
+'        Directory.CreateDirectory(Path.GetDirectoryName(HistoryFilePath))
+'        File.AppendAllText(HistoryFilePath, LogLine & Environment.NewLine, Encoding.UTF8)
+
+'    End Sub
+
+'    Private Sub btnAssignSamples_Click(sender As Object, e As EventArgs) Handles btnAssignSamples.Click
+
+'        If ExcelGroups.Count = 0 Then
+'            MessageBox.Show("Excel data is not loaded.", "Warning", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+'            Exit Sub
+'        End If
+
+'        If dgvMeters.Rows.Count = 0 Then
+'            MessageBox.Show("Please add meters first.", "Information", MessageBoxButtons.OK, MessageBoxIcon.Information)
+'            Exit Sub
+'        End If
+
+'        Try
+'            Dim ExcelFingerprint As String = GetExcelFingerprint()
+'            Dim CurrentCycle As Integer = 1
+'            Dim UsedGroups As HashSet(Of Integer) = Nothing
+
+'            LoadUsedGroups(ExcelFingerprint, CurrentCycle, UsedGroups)
+
+'            Dim AssignedCount As Integer = 0
+'            Dim SkippedCount As Integer = 0
+
+'            For Each MeterRow As DataGridViewRow In dgvMeters.Rows
+
+'                If MeterRow.IsNewRow Then Continue For
+
+'                Dim DespNo As String = Convert.ToString(MeterRow.Cells("DespSlNo").Value)
+'                Dim MeterSlNo As String = Convert.ToString(MeterRow.Cells("SlNo").Value)
+'                Dim CompanyID As String = Convert.ToString(MeterRow.Cells("CompanyID").Value)
+'                Dim MeterStatus As String = Convert.ToString(MeterRow.Cells("Status").Value)
+
+'                If Not MeterStatus.StartsWith("No Verification Data") Then
+'                    SkippedCount += 1
+'                    Continue For
+'                End If
+
+'                If SelectedSampleGroups.ContainsKey(DespNo) Then
+'                    SkippedCount += 1
+'                    Continue For
+'                End If
+
+'                Dim AvailableGroups As New List(Of Integer)
+
+'                For i As Integer = 0 To ExcelGroups.Count - 1
+'                    If Not UsedGroups.Contains(i) AndAlso Not SelectedSampleGroups.ContainsValue(i) Then AvailableGroups.Add(i)
+'                Next
+
+'                If AvailableGroups.Count = 0 AndAlso UsedGroups.Count >= ExcelGroups.Count Then
+'                    CurrentCycle += 1
+'                    UsedGroups.Clear()
+
+'                    For i As Integer = 0 To ExcelGroups.Count - 1
+'                        If Not SelectedSampleGroups.ContainsValue(i) Then AvailableGroups.Add(i)
+'                    Next
+'                End If
+
+'                If AvailableGroups.Count = 0 Then
+'                    MessageBox.Show("No unused Excel groups remain. Complete or clear the current batch before continuing.", "Selection Limit", MessageBoxButtons.OK, MessageBoxIcon.Information)
+'                    Exit For
+'                End If
+
+'                Dim RandomIndex As Integer = SampleRandom.Next(AvailableGroups.Count)
+'                Dim GroupIndex As Integer = AvailableGroups(RandomIndex)
+
+'                SaveSelectionHistory(ExcelFingerprint, CurrentCycle, GroupIndex, DespNo, MeterSlNo, CompanyID)
+
+'                UsedGroups.Add(GroupIndex)
+'                SelectedSampleGroups.Add(DespNo, GroupIndex)
+
+'                MeterRow.Cells("Status").Value = "Sample Selected - Group " & (GroupIndex + 1).ToString()
+
+'                AssignedCount += 1
+
+'            Next
+
+'            ShowSelectedMeterPreview()
+'            btnProcess.Enabled = (SelectedSampleGroups.Count > 0)
+
+'            lblStatus.Text = "Selected: " & AssignedCount.ToString() & " | Skipped: " & SkippedCount.ToString()
+
+'            MessageBox.Show("Random selection completed." & vbCrLf & "New selections: " & AssignedCount.ToString() & vbCrLf & "Skipped: " & SkippedCount.ToString() & vbCrLf & "Selection cycle: " & CurrentCycle.ToString() & vbCrLf & "History saved to D:\EPS_Data", "Selection Complete", MessageBoxButtons.OK, MessageBoxIcon.Information)
+
+'        Catch ex As Exception
+'            MessageBox.Show("Random Selection Error: " & ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error)
+'        End Try
+
+'    End Sub
+
+'    Private Sub dgvMeters_SelectionChanged(sender As Object, e As EventArgs) Handles dgvMeters.SelectionChanged
+'        ShowSelectedMeterPreview()
+'    End Sub
+
+'    Private Sub btnBrowseExcel_Click(sender As Object, e As EventArgs) Handles btnBrowseExcel.Click
+
+'        Dim SelectedExcelPath As String = "D:\EPS_Data\Sample_EPS_Verification Data.xlsx"
+
+'        If Not File.Exists(SelectedExcelPath) Then
+'            ExcelGroups.Clear()
+'            txtExcelpath.Text = SelectedExcelPath
+'            lblExcelStatus.Text = "Excel File Missing"
+'            MessageBox.Show("Excel file not found:" & vbCrLf & SelectedExcelPath, "Excel File Missing", MessageBoxButtons.OK, MessageBoxIcon.Error)
+'            Exit Sub
+'        End If
+
+'        Try
+'            ExcelGroups.Clear()
+
+'            Using fs As New FileStream(SelectedExcelPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)
+
+'                Dim workbook As IWorkbook = New XSSFWorkbook(fs)
+'                Dim sheet As ISheet = workbook.GetSheetAt(0)
+
+'                If sheet Is Nothing Then Throw New Exception("Excel worksheet not found.")
+
+'                Dim headerRow As IRow = sheet.GetRow(0)
+
+'                If headerRow Is Nothing Then Throw New Exception("Excel header row is missing.")
+
+'                Dim Headers As New List(Of String)
+
+'                For i As Integer = 0 To headerRow.LastCellNum - 1
+'                    Dim cell As ICell = headerRow.GetCell(i)
+'                    If cell Is Nothing OrElse cell.ToString().Trim() = "" Then Throw New Exception("Excel column header is missing at column " & (i + 1).ToString())
+'                    Headers.Add(cell.ToString().Trim())
+'                Next
+
+'                Dim TestNoIndex As Integer = Headers.IndexOf("TestNo")
+'                Dim SlNoIndex As Integer = Headers.IndexOf("SlNo")
+
+'                If TestNoIndex < 0 OrElse SlNoIndex < 0 OrElse Headers.IndexOf("CompanyID") < 0 Then Throw New Exception("Required Excel columns CompanyID, SlNo and TestNo are missing.")
+
+'                Dim ExcelRows As New List(Of IRow)
+
+'                For r As Integer = 1 To sheet.LastRowNum
+
+'                    Dim row As IRow = sheet.GetRow(r)
+'                    If row Is Nothing Then Continue For
+
+'                    Dim HasData As Boolean = False
+
+'                    For c As Integer = 0 To Headers.Count - 1
+'                        If row.GetCell(c) IsNot Nothing AndAlso row.GetCell(c).ToString().Trim() <> "" Then
+'                            HasData = True
+'                            Exit For
+'                        End If
+'                    Next
+
+'                    If HasData Then ExcelRows.Add(row)
+
+'                Next
+
+'                If ExcelRows.Count = 0 Then Throw New Exception("No Excel meter data found.")
+
+'                If ExcelRows.Count Mod 7 <> 0 Then Throw New Exception("Excel data rows are not divisible by 7. Incomplete meter group found.")
+
+'                For i As Integer = 0 To ExcelRows.Count - 1 Step 7
+
+'                    Dim GroupTable As New DataTable()
+
+'                    For Each Header As String In Headers
+'                        GroupTable.Columns.Add(Header, GetType(Object))
+'                    Next
+
+'                    Dim SourceSlNo As String = ""
+
+'                    For j As Integer = 0 To 6
+
+'                        Dim ExcelRow As IRow = ExcelRows(i + j)
+'                        Dim TestCell As ICell = ExcelRow.GetCell(TestNoIndex)
+'                        Dim SlNoCell As ICell = ExcelRow.GetCell(SlNoIndex)
+
+'                        If TestCell Is Nothing Then Throw New Exception("Missing TestNo in meter group " & ((i \ 7) + 1).ToString())
+
+'                        Dim TestNumber As Integer
+
+'                        If Not Integer.TryParse(TestCell.ToString(), TestNumber) OrElse TestNumber <> j Then Throw New Exception("Invalid TestNo sequence in meter group " & ((i \ 7) + 1).ToString() & ". Expected steps 0 to 6.")
+
+'                        ' SlNo is an optional, blank template field.
+'                        ' Never require a source meter serial number for group validation.
+
+'                        Dim Values(Headers.Count - 1) As Object
+
+'                        For c As Integer = 0 To Headers.Count - 1
+'                            Values(c) = GetExcelCellValue(ExcelRow.GetCell(c))
+'                        Next
+
+'                        GroupTable.Rows.Add(Values)
+
+'                    Next
+
+'                    ExcelGroups.Add(GroupTable)
+
+'                Next
+
+'            End Using
+
+'            txtExcelpath.Text = SelectedExcelPath
+'            lblExcelStatus.Text = "Loaded: " & ExcelGroups.Count.ToString() & " complete meter groups"
+'            lblStatus.Text = "Excel data loaded successfully"
+
+'        Catch ex As Exception
+
+'            ExcelGroups.Clear()
+'            txtExcelpath.Text = SelectedExcelPath
+'            lblExcelStatus.Text = "Excel Load Failed"
+'            lblStatus.Text = "Excel Import Error"
+
+'            MessageBox.Show("Excel Import Error: " & ex.Message, "Import Error", MessageBoxButtons.OK, MessageBoxIcon.Error)
+
+'        End Try
+
+'    End Sub
+
+'    Private Sub ShowSelectedMeterPreview()
+'        Try
+'            dgvPreview.DataSource = Nothing
+'            dgvPreview.Columns.Clear()
+
+'            If dgvMeters.SelectedRows.Count = 0 OrElse ExcelGroups.Count = 0 Then Exit Sub
+
+'            Dim selectedRow As DataGridViewRow = dgvMeters.SelectedRows(0)
+'            Dim despNo As String = Convert.ToString(selectedRow.Cells("DespSlNo").Value)
+'            Dim targetSlNo As String = Convert.ToString(selectedRow.Cells("SlNo").Value)
+'            Dim targetCompanyID As String = Convert.ToString(selectedRow.Cells("CompanyID").Value)
+
+'            If Not SelectedSampleGroups.ContainsKey(despNo) Then
+'                lblStatus.Text = "No Excel group selected for this meter"
+'                Exit Sub
+'            End If
+
+'            Dim groupIndex As Integer = SelectedSampleGroups(despNo)
+'            If groupIndex < 0 OrElse groupIndex >= ExcelGroups.Count Then
+'                lblStatus.Text = "Invalid selected Excel group"
+'                Exit Sub
+'            End If
+
+'            Dim previewTable As DataTable = ExcelGroups(groupIndex).Copy()
+'            If Not previewTable.Columns.Contains("SlNo") Then
+'                Throw New Exception("SlNo column missing from Excel data")
+'            End If
+'            If Not previewTable.Columns.Contains("CompanyID") Then
+'                Throw New Exception("CompanyID column missing from Excel data")
+'            End If
+
+'            ' Preview a *reference assignment*, not meter-specific verification.
+'            ' The original template values remain untouched in ExcelGroups.
+'            previewTable.Columns.Add("OriginalExcelSlNo", GetType(String))
+'            previewTable.Columns.Add("OriginalExcelCompanyID", GetType(String))
+'            previewTable.Columns.Add("SourceGroup", GetType(Integer))
+'            previewTable.Columns.Add("DataClassification", GetType(String))
+
+'            For Each previewRow As DataRow In previewTable.Rows
+'                previewRow("OriginalExcelSlNo") = Convert.ToString(previewRow("SlNo"))
+'                previewRow("OriginalExcelCompanyID") = Convert.ToString(previewRow("CompanyID"))
+'                previewRow("SlNo") = targetSlNo
+'                previewRow("CompanyID") = targetCompanyID
+'                previewRow("SourceGroup") = groupIndex + 1
+'                previewRow("DataClassification") = "Assigned reference data - not target meter test"
+'            Next
+
+'            dgvPreview.AutoGenerateColumns = True
+'            dgvPreview.DataSource = previewTable
+'            dgvPreview.ReadOnly = True
+'            dgvPreview.AllowUserToAddRows = False
+'            dgvPreview.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.DisplayedCells
+'            lblStatus.Text = "Reference preview | Meter " & targetSlNo & " | Group " & (groupIndex + 1).ToString()
+'        Catch ex As Exception
+'            MessageBox.Show("Preview Error: " & ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error)
+'        End Try
+'    End Sub
+
+'    Private Function GetExcelCellValue(ByVal cell As ICell) As Object
+
+'        If cell Is Nothing OrElse cell.ToString().Trim() = "" Then Return DBNull.Value
+
+'        Select Case cell.CellType
+
+'            Case CellType.Numeric
+'                If DateUtil.IsCellDateFormatted(cell) Then
+'                    Return cell.DateCellValue
+'                Else
+'                    Return cell.NumericCellValue
+'                End If
+
+'            Case CellType.String
+'                Return cell.StringCellValue
+
+'            Case CellType.Boolean
+'                Return cell.BooleanCellValue
+
+'            Case CellType.Formula
+'                Return cell.ToString()
+
+'            Case Else
+'                Return DBNull.Value
+
+'        End Select
+
+'    End Function
+
+
+'    Private Sub btnAdd_Click(sender As Object, e As EventArgs) Handles btnAdd.Click
+
+'        If IsAddingMeter Then Exit Sub
+
+'        Dim despSlNo As Long
+
+'        If Not Long.TryParse(txtDespSlno.Text.Trim(), despSlNo) OrElse despSlNo <= 0 Then
+'            MessageBox.Show("Please enter a valid Dispatch Serial Number.")
+'            txtDespSlno.Focus()
+'            Exit Sub
+'        End If
+
+'        For Each row As DataGridViewRow In dgvMeters.Rows
+'            If row.IsNewRow Then Continue For
+
+'            If Convert.ToString(row.Cells("DespSlNo").Value) = despSlNo.ToString() Then
+'                MessageBox.Show("This Dispatch Serial Number is already added.")
+'                txtDespSlno.Clear()
+'                txtDespSlno.Focus()
+'                Exit Sub
+'            End If
+'        Next
+
+'        IsAddingMeter = True
+'        btnAdd.Enabled = False
+'        txtDespSlno.Enabled = False
+'        lblStatus.Text = "Checking meter details..."
+
+'        Dim uiScheduler As System.Threading.Tasks.TaskScheduler =
+'        System.Threading.Tasks.TaskScheduler.FromCurrentSynchronizationContext()
+
+'        Dim lookupTask = System.Threading.Tasks.Task.Factory.StartNew(
+'        Function()
+'            Dim meterSlNo As Integer = 0
+'            Dim companyID As Integer = 0
+'            Dim meterStatus As String = ""
+
+'            Dim found As Boolean =
+'                GetMeterDetails(despSlNo, meterSlNo, companyID, meterStatus)
+
+'            Return New With {
+'                .Found = found,
+'                .MeterSlNo = meterSlNo,
+'                .CompanyID = companyID,
+'                .Status = meterStatus
+'            }
+'        End Function)
+
+'        lookupTask.ContinueWith(
+'        Sub(t)
+'            Try
+'                If t.IsFaulted Then
+'                    Throw t.Exception.GetBaseException()
+'                End If
+
+'                Dim result = t.Result
+
+'                If result.Found Then
+'                    dgvMeters.Rows.Add(despSlNo,
+'                                       result.MeterSlNo,
+'                                       result.CompanyID,
+'                                       result.Status)
+
+'                    lblStatus.Text = "Meter lookup completed: " & despSlNo.ToString()
+
+'                ElseIf result.Status.StartsWith("Database Error:") Then
+'                    MessageBox.Show(result.Status,
+'                                    "Database Error",
+'                                    MessageBoxButtons.OK,
+'                                    MessageBoxIcon.Error)
+
+'                    lblStatus.Text = "Database lookup failed"
+'                Else
+'                    dgvMeters.Rows.Add(despSlNo, "", "", result.Status)
+'                    lblStatus.Text = result.Status
+'                End If
+
+'                lblTotal.Text = "Total Meters: " & dgvMeters.Rows.Count.ToString()
+'                txtDespSlno.Clear()
+
+'            Catch ex As Exception
+'                MessageBox.Show("Meter Lookup Error: " & ex.Message,
+'                                "Error",
+'                                MessageBoxButtons.OK,
+'                                MessageBoxIcon.Error)
+'            Finally
+'                IsAddingMeter = False
+'                btnAdd.Enabled = True
+'                txtDespSlno.Enabled = True
+'                txtDespSlno.Focus()
+'            End Try
+'        End Sub, uiScheduler)
+
+'    End Sub
+
+'    Private Sub rbScan_CheckedChanged(sender As Object, e As EventArgs) Handles rbScan.CheckedChanged
+'        If rbScan.Checked Then
+'            lblStatus.Text = "Barcode Scan Mode"
+'            txtDespSlno.Focus()
+'        End If
+'    End Sub
+
+'    Private Sub rbManual_CheckedChanged(sender As Object, e As EventArgs) Handles rbManual.CheckedChanged
+'        If rbManual.Checked Then
+'            lblStatus.Text = "Manual Entry Mode"
+'            txtDespSlno.Focus()
+'        End If
+'    End Sub
+
+'    Private Sub btnRemove_Click(sender As Object, e As EventArgs) Handles btnRemove.Click
+
+'        If dgvMeters.SelectedRows.Count = 0 Then
+'            MessageBox.Show("Please select a meter to remove.", "Information", MessageBoxButtons.OK, MessageBoxIcon.Information)
+'            Exit Sub
+'        End If
+
+'        For i As Integer = dgvMeters.SelectedRows.Count - 1 To 0 Step -1
+
+'            Dim SelectedRow As DataGridViewRow = dgvMeters.SelectedRows(i)
+'            Dim RemovedDespNo As String = Convert.ToString(SelectedRow.Cells("DespSlNo").Value)
+
+'            If SelectedSampleGroups.ContainsKey(RemovedDespNo) Then SelectedSampleGroups.Remove(RemovedDespNo)
+
+'            dgvMeters.Rows.Remove(SelectedRow)
+
+'        Next
+
+'        lblTotal.Text = "Total Meters: " & dgvMeters.Rows.Count.ToString()
+'        btnProcess.Enabled = (SelectedSampleGroups.Count > 0)
+'        lblStatus.Text = "Selected meters removed"
+
+'        dgvPreview.DataSource = Nothing
+'        txtDespSlno.Focus()
+
+'    End Sub
+
+'    Private Sub btnClear_Click(sender As Object, e As EventArgs) Handles btnClear.Click
+'        If dgvMeters.Rows.Count = 0 Then Exit Sub
+
+'        If MessageBox.Show("Do you want to clear all meters?", "Confirmation", MessageBoxButtons.YesNo, MessageBoxIcon.Question) = DialogResult.Yes Then
+'            dgvMeters.Rows.Clear()
+'            SelectedSampleGroups.Clear()
+'            btnProcess.Enabled = False
+'            dgvPreview.DataSource = Nothing
+'            lblTotal.Text = "Total Meters: 0"
+'            lblStatus.Text = "All meters cleared"
+'            txtDespSlno.Clear()
+'            txtDespSlno.Focus()
+'        End If
+'    End Sub
+
+'    ' IMPORTANT: This insert path only operates on a separately named TEST database.
+'    ' The random Excel assignments must never be treated as production verification results.
+'    Private Sub btnProcess_Click(sender As Object, e As EventArgs) Handles btnProcess.Click
+'        If dgvMeters.Rows.Count = 0 OrElse ExcelGroups.Count = 0 Then
+'            MessageBox.Show("Add meters and load Excel data first.")
+'            Exit Sub
+'        End If
+
+'        Dim testConnection As String
+'        Try
+'            testConnection = GetTestVerificationConnectionString()
+'        Catch ex As Exception
+'            MessageBox.Show(ex.Message, "Test database configuration", MessageBoxButtons.OK, MessageBoxIcon.Error)
+'            Exit Sub
+'        End Try
+
+'        Dim databaseName As String = New SqlConnectionStringBuilder(testConnection).InitialCatalog
+'        Dim answer As DialogResult = MessageBox.Show(
+'            "TEST DATA INSERTION ONLY" & vbCrLf &
+'            "Destination database: " & databaseName & vbCrLf &
+'            "Table: dbo.EPS_Verification" & vbCrLf &
+'            "Excel groups are randomly assigned to target meter IDs." & vbCrLf & vbCrLf &
+'            "Insert seven rows per eligible meter into this TEST database?",
+'            "Confirm test insertion", MessageBoxButtons.YesNo, MessageBoxIcon.Warning)
+'        If answer <> DialogResult.Yes Then Exit Sub
+
+'        Dim insertedMeters As Integer = 0
+'        Dim insertedRows As Integer = 0
+'        Dim existingMeters As Integer = 0
+'        Dim failedMeters As Integer = 0
+'        Dim report As New StringBuilder()
+'        report.AppendLine("EPS TEST INSERTION | " & DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"))
+'        report.AppendLine("Database: " & databaseName)
+'        report.AppendLine("Randomly assigned measurement groups; TEST DATA ONLY")
+'        btnProcess.Enabled = False
+'        Try
+'            For Each meterRow As DataGridViewRow In dgvMeters.Rows
+'                If meterRow.IsNewRow Then Continue For
+'                Dim despNo As String = Convert.ToString(meterRow.Cells("DespSlNo").Value)
+'                Try
+'                    Dim meterSlNo As Integer = 0
+'                    Dim companyID As Integer = 0
+'                    Dim status As String = ""
+'                    Dim isDirectSlNo As Boolean = despNo.StartsWith("SL:", StringComparison.OrdinalIgnoreCase)
+
+'                    If isDirectSlNo Then
+'                        ' Only the NEW entry path uses fixed CompanyID=7;
+'                        ' never call EPS_CalConstants for a direct serial number.
+'                        If Not Integer.TryParse(despNo.Substring(3), meterSlNo) OrElse meterSlNo <= 0 Then
+'                            Throw New Exception("Invalid direct meter serial number")
+'                        End If
+'                        companyID = 7
+'                    Else
+'                        ' ORIGINAL dispatch workflow: preserved as-is.
+'                        Dim dispatchNumber As Long
+'                        If Not Long.TryParse(despNo, dispatchNumber) Then
+'                            Throw New Exception("Invalid dispatch serial number")
+'                        End If
+'                        If Not GetMeterDetails(dispatchNumber, meterSlNo, companyID, status) Then
+'                            Throw New Exception(status)
+'                        End If
+'                        If status.StartsWith("Already Exists") Then
+'                            existingMeters += 1
+'                            meterRow.Cells("Status").Value = "Already Exists (TEST)"
+'                            report.AppendLine(despNo & ": skipped - exists")
+'                            Continue For
+'                        End If
+'                    End If
+
+'                    If Convert.ToString(meterRow.Cells("SlNo").Value) <> meterSlNo.ToString() OrElse
+'                       Convert.ToString(meterRow.Cells("CompanyID").Value) <> companyID.ToString() Then
+'                        Throw New Exception("Meter mapping in grid does not match lookup")
+'                    End If
+'                    If Not SelectedSampleGroups.ContainsKey(despNo) Then
+'                        Throw New Exception("No Excel group selected")
+'                    End If
+'                    Dim groupIndex As Integer = SelectedSampleGroups(despNo)
+'                    If groupIndex < 0 OrElse groupIndex >= ExcelGroups.Count Then
+'                        Throw New Exception("Invalid Excel group")
+'                    End If
+'                    Dim groupData As DataTable = ExcelGroups(groupIndex)
+'                    ValidateSevenSteps(groupData)
+
+'                    Dim rowsThisMeter As Integer = 0
+'                    Dim alreadyExistsInTest As Boolean = False
+'                    Using con As New SqlConnection(testConnection)
+'                        con.Open()
+'                        Using trans As SqlTransaction = con.BeginTransaction(IsolationLevel.Serializable)
+'                            Try
+'                                alreadyExistsInTest = VerificationExists(con, trans, companyID, meterSlNo)
+'                                If Not alreadyExistsInTest Then
+'                                    For Each excelRow As DataRow In groupData.Rows
+'                                        InsertTestRow(con, trans, excelRow, companyID, meterSlNo)
+'                                        rowsThisMeter += 1
+'                                    Next
+'                                    If rowsThisMeter <> 7 Then Throw New Exception("Expected seven inserted rows")
+'                                End If
+'                                trans.Commit()
+'                            Catch
+'                                Try
+'                                    trans.Rollback()
+'                                Catch
+'                                End Try
+'                                Throw
+'                            End Try
+'                        End Using
+'                    End Using
+
+'                    If alreadyExistsInTest Then
+'                        existingMeters += 1
+'                        meterRow.Cells("Status").Value = "Already Exists (TEST)"
+'                        report.AppendLine(despNo & ": skipped - records exist in test database")
+'                        Continue For
+'                    End If
+
+'                    insertedMeters += 1
+'                    insertedRows += rowsThisMeter
+'                    meterRow.Cells("Status").Value = "TEST Inserted - 7 Rows"
+'                    report.AppendLine("Desp=" & despNo & " TargetSlNo=" & meterSlNo.ToString() &
+'                                      " CompanyID=" & companyID.ToString() & " ExcelGroup=" &
+'                                      (groupIndex + 1).ToString() & " Result=TEST INSERTED 7")
+'                Catch ex As Exception
+'                    failedMeters += 1
+'                    meterRow.Cells("Status").Value = "Failed: " & ex.Message
+'                    report.AppendLine(despNo & ": FAILED - " & ex.ToString())
+'                End Try
+'            Next
+'            report.AppendLine("Inserted meters=" & insertedMeters.ToString() &
+'                              "; rows=" & insertedRows.ToString() &
+'                              "; existing=" & existingMeters.ToString() &
+'                              "; failed=" & failedMeters.ToString())
+'            Dim logFolder As String = Path.Combine(Application.StartupPath, "TestInsertLogs")
+'            Directory.CreateDirectory(logFolder)
+'            Dim logPath As String = Path.Combine(logFolder,
+'                "TestInsert_" & DateTime.Now.ToString("yyyyMMdd_HHmmss_fff") & ".txt")
+'            File.WriteAllText(logPath, report.ToString())
+'            lblStatus.Text = "TEST inserted " & insertedRows.ToString() & " rows; failed " & failedMeters.ToString()
+'            MessageBox.Show("TEST DATABASE RESULT" & vbCrLf &
+'                "Meters inserted: " & insertedMeters.ToString() & vbCrLf &
+'                "Rows inserted: " & insertedRows.ToString() & vbCrLf &
+'                "Already existing: " & existingMeters.ToString() & vbCrLf &
+'                "Failed: " & failedMeters.ToString() & vbCrLf &
+'                "Log: " & logPath, "Process All", MessageBoxButtons.OK, MessageBoxIcon.Information)
+'        Catch ex As Exception
+'            MessageBox.Show("Processing stopped: " & ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error)
+'        Finally
+'            btnProcess.Enabled = (SelectedSampleGroups.Count > 0)
+'        End Try
+'    End Sub
+
+'    Private Function GetTestVerificationConnectionString() As String
+'        Dim entry As ConnectionStringSettings = ConfigurationManager.ConnectionStrings("EPSVerificationConnection")
+'        If entry Is Nothing Then Throw New Exception("Missing EPSVerificationConnection in App.config")
+'        Dim builder As New SqlConnectionStringBuilder(entry.ConnectionString)
+'        Dim db As String = If(builder.InitialCatalog, "").ToLowerInvariant()
+'        'If Not (db.Contains("test") OrElse db.Contains("sandbox") OrElse db.Contains("_qa")) Then
+'        '    Throw New Exception("Blocked: EPSVerificationConnection must point to a separately named TEST database (name containing Test, Sandbox or _QA). Current database: " & builder.InitialCatalog)
+'        'End If
+'        Return entry.ConnectionString
+'    End Function
+
+'    Private Sub ValidateSevenSteps(ByVal groupData As DataTable)
+'        If groupData Is Nothing OrElse groupData.Rows.Count <> 7 Then
+'            Throw New Exception("Excel group must have exactly seven rows")
+'        End If
+'        If Not groupData.Columns.Contains("TestNo") Then Throw New Exception("TestNo missing")
+'        Dim steps As New HashSet(Of Integer)()
+'        For Each r As DataRow In groupData.Rows
+'            Dim number As Integer
+'            If Not Integer.TryParse(Convert.ToString(r("TestNo")), number) OrElse
+'                number < 0 OrElse number > 6 OrElse Not steps.Add(number) Then
+'                Throw New Exception("Invalid or duplicate TestNo; expected 0 through 6")
+'            End If
+'        Next
+'        If steps.Count <> 7 Then Throw New Exception("Missing TestNo from 0 through 6")
+'    End Sub
+
+'    Private Sub InsertTestRow(ByVal con As SqlConnection, ByVal trans As SqlTransaction,
+'                              ByVal excelRow As DataRow, ByVal companyID As Integer,
+'                              ByVal slNo As Integer)
+'        ' Explicit column allowlist matches the existing EPS_Verification schema.
+'        Dim names As String() = {"CompanyID", "CalNo", "SlNo", "Date", "TestNo", "Test", "Ref_Dv",
+'            "W_Tot", "Wr", "Wy", "Wb", "VAR_Tot", "VARr", "VARy", "VARb",
+'            "PF", "PFr", "PFy", "PFb", "VA_Tot", "VA_r", "VA_y", "VA_b",
+'            "VLL", "Vry", "Vyb", "Vbr", "VLN", "Vr", "Vy", "Vb",
+'            "Amps", "Ar", "Ay", "Ab", "Hz"}
+'        Dim columns As New List(Of String)()
+'        Dim parameters As New List(Of String)()
+'        Using cmd As New SqlCommand()
+'            cmd.Connection = con
+'            cmd.Transaction = trans
+'            cmd.CommandTimeout = 30
+'            For i As Integer = 0 To names.Length - 1
+'                Dim columnName As String = names(i)
+'                If Not excelRow.Table.Columns.Contains(columnName) Then
+'                    Throw New Exception("Excel column missing: " & columnName)
+'                End If
+'                Dim pname As String = "@p" & i.ToString()
+'                columns.Add("[" & columnName & "]")
+'                parameters.Add(pname)
+'                Dim ptype As SqlDbType = SqlDbType.Float
+'                Select Case columnName
+'                    Case "CompanyID" : ptype = SqlDbType.TinyInt
+'                    Case "CalNo" : ptype = SqlDbType.BigInt
+'                    Case "SlNo" : ptype = SqlDbType.Int
+'                    Case "Date" : ptype = SqlDbType.DateTime
+'                    Case "TestNo" : ptype = SqlDbType.SmallInt
+'                    Case "Test", "Ref_Dv" : ptype = SqlDbType.VarChar
+'                End Select
+'                Dim param As SqlParameter = cmd.Parameters.Add(pname, ptype)
+'                If ptype = SqlDbType.VarChar Then param.Size = -1
+'                Dim value As Object = excelRow(columnName)
+'                If columnName = "CompanyID" Then
+'                    param.Value = Convert.ToByte(companyID)
+'                ElseIf columnName = "SlNo" Then
+'                    param.Value = slNo
+'                ElseIf value Is Nothing OrElse value Is DBNull.Value OrElse Convert.ToString(value).Trim() = "" Then
+'                    param.Value = DBNull.Value
+'                Else
+'                    Select Case ptype
+'                        Case SqlDbType.BigInt : param.Value = Convert.ToInt64(value)
+'                        Case SqlDbType.SmallInt : param.Value = Convert.ToInt16(value)
+'                        Case SqlDbType.DateTime
+'                            If TypeOf value Is DateTime Then
+'                                param.Value = DirectCast(value, DateTime)
+'                            ElseIf TypeOf value Is Double Then
+'                                param.Value = DateTime.FromOADate(CDbl(value))
+'                            Else
+'                                param.Value = DateTime.Parse(Convert.ToString(value), CultureInfo.InvariantCulture)
+'                            End If
+'                        Case SqlDbType.VarChar : param.Value = Convert.ToString(value)
+'                        Case Else : param.Value = Convert.ToDouble(value, CultureInfo.InvariantCulture)
+'                    End Select
+'                End If
+'            Next
+'            cmd.CommandText = "INSERT INTO dbo.EPS_Verification (" & String.Join(",", columns.ToArray()) &
+'                              ") VALUES (" & String.Join(",", parameters.ToArray()) & ")"
+'            If cmd.ExecuteNonQuery() <> 1 Then Throw New Exception("Unexpected INSERT row count")
+'        End Using
+'    End Sub
+
+'    Private Sub txtDespSlno_KeyDown(sender As Object, e As KeyEventArgs) Handles txtDespSlno.KeyDown
+
+'        If e.KeyCode = Keys.Enter Then
+'            dispatchAutoAddTimer.Stop()
+'            e.SuppressKeyPress = True
+'            e.Handled = True
+
+'            If btnAdd.Enabled Then
+'                btnAdd.PerformClick()
+'            End If
+'        End If
+
+'    End Sub
+
+
+'    Private Class InsertResult
+'        Public Property Success As Boolean
+'        Public Property InsertedCount As Integer
+'        Public Property Message As String
+'    End Class
+
+'    Private Sub btnExit_Click(sender As Object, e As EventArgs) Handles btnExit.Click
+'        If MessageBox.Show("Do you want to exit the application?", "Exit", MessageBoxButtons.YesNo, MessageBoxIcon.Question) = DialogResult.Yes Then
+'            Application.Exit()
+'        End If
+'    End Sub
+
+
+'    Private Function ValidateForInsertion(
+'    ByVal groupData As DataTable,
+'    ByVal targetSlNo As Integer,
+'    ByVal verifiedSourceSlNo As Integer
+') As InsertResult
+
+'        Dim result As New InsertResult()
+
+'        result.Success = False
+'        result.InsertedCount = 0
+
+'        If groupData Is Nothing OrElse groupData.Rows.Count <> 7 Then
+'            result.Message = "Exactly seven measurements are required."
+'            Return result
+'        End If
+
+'        If verifiedSourceSlNo <= 0 Then
+'            result.Message = "Measurement source identity is not verified."
+'            Return result
+'        End If
+
+'        If verifiedSourceSlNo <> targetSlNo Then
+'            result.Message =
+'            "Measurements do not belong to the requested meter."
+'            Return result
+'        End If
+
+'        Dim steps As New HashSet(Of Integer)()
+
+'        For Each row As DataRow In groupData.Rows
+
+'            Dim testNo As Integer
+
+'            If Not Integer.TryParse(
+'            Convert.ToString(row("TestNo")), testNo) Then
+
+'                result.Message = "Invalid TestNo."
+'                Return result
+'            End If
+
+'            If testNo < 0 OrElse testNo > 6 Then
+'                result.Message = "TestNo must be between 0 and 6."
+'                Return result
+'            End If
+
+'            If Not steps.Add(testNo) Then
+'                result.Message = "Duplicate TestNo found."
+'                Return result
+'            End If
+
+'        Next
+
+'        If steps.Count <> 7 Then
+'            result.Message = "Incomplete verification group."
+'            Return result
+'        End If
+
+'        result.Success = True
+'        result.Message = "Measurement group validated."
+
+'        Return result
+
+'    End Function
+'    Private Function VerificationExists(
+'    ByVal con As SqlConnection,
+'    ByVal trans As SqlTransaction,
+'    ByVal companyID As Integer,
+'    ByVal slNo As Integer
+') As Boolean
+
+'        Dim sql As String =
+'        "SELECT TOP (1) 1 " &
+'        "FROM dbo.EPS_Verification WITH (UPDLOCK, HOLDLOCK) " &
+'        "WHERE CompanyID = @CompanyID AND SlNo = @SlNo"
+
+'        Using cmd As New SqlCommand(sql, con, trans)
+
+'            cmd.CommandTimeout = 30
+
+'            cmd.Parameters.Add("@CompanyID", SqlDbType.TinyInt).Value =
+'            companyID
+
+'            cmd.Parameters.Add("@SlNo", SqlDbType.Int).Value =
+'            slNo
+
+'            Return cmd.ExecuteScalar() IsNot Nothing
+
+'        End Using
+
+'    End Function
+
+'    Private Function GetMeterDetails(ByVal DespSlNo As Long, ByRef MeterSlNo As Integer, ByRef CompanyID As Integer, ByRef MeterStatus As String) As Boolean
+
+'        Dim ConstantsConnection As String = ConfigurationManager.ConnectionStrings("EPSConstantsConnection").ConnectionString
+'        Dim VerificationConnection As String = GetTestVerificationConnectionString()
+
+'        Try
+'            MeterSlNo = 0
+'            CompanyID = 0
+'            MeterStatus = ""
+
+'            ' STEP 1: Retrieve meter details from Elmeasure database
+
+
+'            Dim LookupTimer As Stopwatch = Stopwatch.StartNew()
+'            Using con As New SqlConnection(ConstantsConnection)
+'                con.Open()
+
+'                Debug.WriteLine("START: EPS_CalConstants lookup")
+
+'                Dim Query As String = "SELECT TOP (2) CompanyId, SlNo FROM dbo.EPS_CalConstants WHERE Desp_SlNo = @DespSlNo"
+
+'                Using cmd As New SqlCommand(Query, con)
+'                    cmd.CommandTimeout = 30
+'                    cmd.Parameters.Add("@DespSlNo", SqlDbType.BigInt).Value = DespSlNo
+
+'                    Using reader As SqlDataReader = cmd.ExecuteReader()
+
+'                        If Not reader.Read() Then
+'                            MeterStatus = "Dispatch Number Not Found"
+'                            Return False
+'                        End If
+
+'                        If reader.IsDBNull(0) OrElse reader.IsDBNull(1) Then
+'                            MeterStatus = "Invalid Meter Mapping"
+'                            Return False
+'                        End If
+
+'                        CompanyID = Convert.ToInt32(reader("CompanyId"))
+'                        MeterSlNo = Convert.ToInt32(reader("SlNo"))
+
+'                        If reader.Read() Then
+'                            MeterStatus = "Multiple Meter Records Found"
+'                            Return False
+'                        End If
+
+'                    End Using
+'                End Using
+'            End Using
+'            Debug.WriteLine("SUCCESS: EPS_CalConstants lookup completed")
+
+'            LookupTimer.Stop()
+
+'            Debug.WriteLine(
+'    "EPS_CalConstants lookup: " &
+'    LookupTimer.ElapsedMilliseconds.ToString() & " ms")
+
+'            Dim VerificationTimer As Stopwatch = Stopwatch.StartNew()
+
+'            ' STEP 2: Check verification data in Elmeasure EPS database
+'            Using con As New SqlConnection(VerificationConnection)
+'                con.Open()
+'                Debug.WriteLine("START: EPS_Verification check")
+'                Dim CheckQuery As String = "SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.EPS_Verification WHERE CompanyID = @CompanyID AND SlNo = @SlNo) THEN 1 ELSE 0 END"
+
+'                Using cmd As New SqlCommand(CheckQuery, con)
+'                    cmd.CommandTimeout = 30
+'                    cmd.Parameters.Add("@CompanyID", SqlDbType.TinyInt).Value = CompanyID
+'                    cmd.Parameters.Add("@SlNo", SqlDbType.Int).Value = MeterSlNo
+
+'                    Dim ExistingCount As Integer = Convert.ToInt32(cmd.ExecuteScalar())
+
+'                    If ExistingCount > 0 Then
+'                        MeterStatus = "Already Exists"
+'                    Else
+'                        MeterStatus = "No Verification Data"
+'                    End If
+'                End Using
+'            End Using
+
+'            Debug.WriteLine("SUCCESS: EPS_Verification check completed")
+
+'            VerificationTimer.Stop()
+
+'            Debug.WriteLine(
+'    "EPS_Verification check: " &
+'    VerificationTimer.ElapsedMilliseconds.ToString() & " ms")
+
+'            Return True
+
+'        Catch ex As Exception
+'            MeterStatus = "Database Error: " & ex.Message
+'            Return False
+'        End Try
+
+'    End Function
+
+'End Class
